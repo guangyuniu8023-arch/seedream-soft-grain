@@ -1,4 +1,4 @@
 interface:
-  display_name: "柔焦颗粒海报 · Seedream 5.5"
-  short_description: "上传照片，用端内 Seedream 5.5 生成带复古花体标题或发光圆体的柔焦颗粒海报"
-  default_prompt: "用 $seedream-soft-grain 调用端内 Seedream 5.5，把我上传的照片逐张做成柔焦颗粒海报，为每张图设计大标题、装饰小字和星芒。保留原图主体。"
+  display_name: "柔焦颗粒海报 · 精排"
+  short_description: "用 Seedream 5.5 重绘照片，保留大幅英文花体或冰蓝圆体、细衬线小字和星芒"
+  default_prompt: "使用 $seedream-soft-grain，通过端内 Seedream 5.5 将我的照片逐张做成柔焦颗粒海报。先画无字插画，再用随包字版排印，确认标题完整后只交付最终海报。"
