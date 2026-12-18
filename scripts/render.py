@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from pathlib import Path, PureWindowsPath
 import random
 import sys
 import warnings
 
-from PIL import Image, ImageChops, ImageEnhance, ImageFilter, ImageOps, UnidentifiedImageError
+from PIL import Image, ImageChops, ImageEnhance, ImageFilter, ImageDraw, ImageOps, UnidentifiedImageError
 
 ASSETS = Path(__file__).resolve().parent.parent / "assets"
 W, H = SIZE = (1776, 2368)
@@ -29,6 +30,39 @@ PROFILES = {
               (.8, .63), (.92, .34), (1, .12)],
 }
 TITLES = {"mist": "Dear Muse", "rose": "Sweet Heart", "night": "Blue Hour", "frost": "DREAM IN BLUE"}
+
+
+VERSION = "3.0.0"
+EXPECTED = {
+    "frost-type": "03735f713d354b5c84faf2f782a7d468e90eed1e768c844ca803ba3f84d49056",
+    "frost-wash": "46888f9da8bec869c907d759157bf829a970205b1bae708d75164444c78fdbf3",
+    "mist-type": "68aba1e3d2206ab4f7d3f7e4700b670d58ea7054e9a146f1d203f41ba7c02391",
+    "mist-wash": "2563eaa62ed0aea8faaa55d7b57d8ac6e3169d5315d774fe15a4051868d85519",
+    "night-type": "a3aecd9de414022017014fb85a761ceee02eb082a8288cc73b223e447d4b8af5",
+    "night-wash": "b035297231f0003d017f06458bbde179c7372160d1a1ba63bc40fdfef2daabd5",
+    "rose-type": "d9c98c8d750acc7f4929474d1666047611a329a3b7592f069c7acf0e180d3b71",
+    "rose-wash": "1b2e1ac37cba5c86d575d8592ba4657f68b3112f3b8f047ea509117b63f70233",
+}
+TONES = {
+    "rose": "由象牙粉过渡到莓果粉，主体背后有玫瑰色光雾，耳缘或物体上缘有蜜金逆光。",
+    "night": "午夜靛蓝和柔蓝紫，发际或形体背后留一层蜂蜜色光雾，肩胸和下半幅压暗。",
+    "mist": "上部雾青蓝，下部浅奶黄，柔软的暖光从左上漫入，暗部带淡青色。",
+    "frost": "柔钴蓝到冰蓝色雾，底部浮着一层浅蓝柔光，金属和灯光有少量琥珀色亮点。",
+}
+POSES = {
+    "subject": "完整主体居中，占画面高度约七成，四边留出干净色雾。保持真实结构、颜色、比例和朝向，弱化细碎纹理，去掉杂乱环境。",
+    "portrait": "保留五官比例、眼神、发型、姿势和服饰。头顶离上边一成，脸在上半幅，肩胸自然延至下沿。眼睛略清楚，头发和衣料向背景柔软溶开。",
+    "scene": "铺满画幅。保留原有地平线、光线、人物关系和环境透视，远景化入两三层低对比雾色，主体与关键动作完整可辨。",
+}
+VISUALS = (
+    "单幅3:4竖版无字喷绘插画。只重绘本次附图。"
+    "{details}。{pose}{tone}"
+    "上世纪喷枪手绘质感，先将实拍细节归纳成饱满的大色团，弱化高频纹理。"
+    "轮廓内外缓缓渗色，像隔着磨砂玻璃，受光薄边有奶油色光晕，仅留三至五处细小亮芯。"
+    "在失焦形体上再铺清晰细密的随机银盐颗粒，阴影和留白同样可见。"
+    "避免锐利硬边、线稿、平面剪影、塑料高光。"
+    "整张画面仅含插画。清除原图中的文字及标识，不添加任何文字、字母、数字、符号、标签、界面、边框或拼图。"
+)
 
 
 class Invalid(Exception):
@@ -165,14 +199,37 @@ def position(src, layout, mode, box):
     return placed, matte(opacity)
 
 
+def read_plate(layout, part):
+    """Validate decoded pixels, independent of PNG compression and metadata."""
+    name = f"{layout}-{part}"
+    path = ASSETS / (name + ".png")
+    expected = SIZE if part == "type" else (450, 600)
+    mode = "RGBA" if part == "type" else "RGB"
+    try:
+        with Image.open(path, formats=["PNG"]) as src:
+            if src.size != expected:
+                raise ValueError()
+            layer = src.convert(mode)
+            if hashlib.sha256(layer.tobytes()).hexdigest() != EXPECTED[name]:
+                raise ValueError()
+    except (OSError, SyntaxError, ValueError):
+        raise Invalid("plate", f"缺少正确的 {layout} 版式资源。", "请检查完整的技能包和素材目录，勿提交生成任务。") from None
+    return layer
+
+
 def paper_and_ink(layout):
-    with Image.open(ASSETS / f"{layout}-wash.png") as wash:
-        paper = wash.convert("RGB").resize(SIZE, RESAMPLE.BICUBIC)
-    with Image.open(ASSETS / f"{layout}-type.png") as im:
-        if im.size != SIZE or im.mode != "RGBA" or not im.getchannel("A").getbbox():
-            raise Invalid("plate", "随包字版不完整。", "恢复完整技能包。")
-        ink = im.copy()
-    return paper, ink
+    wash = read_plate(layout, "wash")
+    return wash.resize(SIZE, RESAMPLE.BICUBIC), read_plate(layout, "type")
+
+
+def check_ink(page, ink):
+    """Verify every solid ink pixel, including microcopy and ornaments."""
+    solid = ink.getchannel("A").point(lambda v: 255 if v == 255 else 0)
+    diff = ImageChops.difference(page, ink.convert("RGB"))
+    hits = solid.histogram()[255]
+    if hits < 1000 or any(ImageChops.multiply(ch, solid).getbbox() for ch in diff.split()):
+        raise Invalid("ink", "字版像素校验未通过。", "保留底图，核对版式资源与输出文件。")
+    return hits
 
 
 def airbrush(page, layout, mode, level):
@@ -206,9 +263,63 @@ def grain(page):
     return ImageChops.add(page, flecks.convert("RGB"), offset=-128)
 
 
-def compose(conf):
-    layout, mode, level, box = validate(conf)
-    source = read_image(local(conf.get("image")))
+def glyph_rows(image):
+    """Find repeated tall components on a shared baseline in the upper margin.
+
+    A conservative check for large already-typeset titles, not text recognition.
+    Small labels, a single skyline and grain should not be enough to reject art.
+    """
+    thumb = image.convert("RGB").resize((384, 512), RESAMPLE.LANCZOS)
+    plane = thumb.crop((0, 0, 384, 200)).getchannel("G")
+    width, height = plane.size
+
+    def components(flags):
+        found = []
+        for start, value in enumerate(flags):
+            if not value:
+                continue
+            stack = [start]
+            flags[start] = 0
+            l = r = start % width
+            t = b = start // width
+            area = 0
+            while stack:
+                i = stack.pop()
+                x, y = i % width, i // width
+                area += 1
+                l, r, t, b = min(l, x), max(r, x), min(t, y), max(b, y)
+                for nxt in (i - width, i + width, i - 1 if x else -1, i + 1 if x + 1 < width else -1):
+                    if 0 <= nxt < len(flags) and flags[nxt]:
+                        flags[nxt] = 0
+                        stack.append(nxt)
+            w, h = r - l + 1, b - t + 1
+            if (t >= 4 and b < height - 1 and 16 <= h <= 67 and 3 <= w <= 1.8 * h
+                    and .125 <= area / (w * h) <= .87):
+                found.append((l, r, t, b, h))
+        return found
+
+    bands = []
+    for threshold, light in ((202, True), (225, True), (122, False), (88, False)):
+        bits = plane.point(lambda g: 1 if (g >= threshold) == light else 0)
+        letters = components(bytearray(bits.tobytes()))
+        for _, _, top, bottom, height0 in letters:
+            matches = [s for s in letters if abs(s[3] - bottom) <= 3
+                       and .62 <= s[4] / height0 <= 1.55]
+            if len(matches) < 4 or min(x[0] for x in matches) > 80:
+                continue
+            span = max(x[1] for x in matches) - min(x[0] for x in matches)
+            if span >= 82 and sum(s[1]-s[0] for s in matches) >= .49 * span:
+                bands.append((bottom, len(matches), span))
+    return bands
+
+
+def header_warning(image):
+    rows = glyph_rows(image)
+    return (any(count >= 6 and span >= 129 for _, count, span in rows) or
+            any(17 <= abs(a[0] - b[0]) <= 85 for a in rows for b in rows))
+
+
+def compose(source, layout, mode, level, box):
     placed, mask = position(source, layout, mode, box)
     paper, ink = paper_and_ink(layout)
     coverage = placed.getchannel("A")
@@ -217,24 +328,171 @@ def compose(conf):
     paper.paste(placed.convert("RGB"), (0, 0), coverage)
     print_page = grain(airbrush(paper, layout, mode, level))
     print_page.paste(ink, (0, 0), ink.getchannel("A"))
-    return print_page, layout
+    return print_page, ink
+
+
+def photo_digest(path):
+    obj = hashlib.sha256()
+    with path.open("rb") as f:
+        for block in iter(lambda: f.read(1 << 18), b""):
+            obj.update(block)
+    return obj.hexdigest()
+
+
+def setup(out):
+    folder = local(out)
+    base = folder.resolve()
+    root = Path(__file__).resolve().parent.parent
+    if base.is_relative_to(root) or base == Path.cwd().resolve():
+        raise Invalid("output", "结果目录必须独立。", "在工作区内为每个序号指定新的输出子目录。")
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def write_file(folder, name, page):
+    dest = folder / name
+    if dest.exists() or dest.is_symlink():
+        raise Invalid("exists", "此位置已有成品。", "使用现有结果或换一个全新的任务目录。")
+    with dest.open("xb") as f:
+        page.save(f, format="PNG", compress_level=3)
+    return dest
+
+
+def receipt(file, page, **info):
+    return {"status": "success", "version": VERSION,
+            "artifact": {"relative_path": file.as_posix(), "format": "png",
+                         "width": page.width, "height": page.height},
+            "checks": {"glyph_coverage": "ok", "external_network_urls": 0, **info},
+            "visual_review": "not_performed"}
+
+
+def proof(folder):
+    # Print the same actual ink plates used for production. No external input.
+    page = Image.new("RGB", (1014, 1440), "#eee9df")
+    verified = {}
+    for i, layout in enumerate(["night", "rose", "frost", "mist"]):
+        paper, ink = paper_and_ink(layout)
+        paper = grain(paper)
+        paper.paste(ink, (0, 0), ink.getchannel("A"))
+        verified[TITLES[layout]] = check_ink(paper, ink)
+        page.paste(paper.resize((480, 640), RESAMPLE.LANCZOS),
+                   (18 + (i % 2) * 498, 18 + (i // 2) * 658))
+    # A one-time visible print number distinguishes a live print from a stock preview.
+    stamp = str(random.SystemRandom().randrange(1000, 10000))
+    draw = ImageDraw.Draw(page)
+    for i, ink_color in enumerate(["#1e3058", "#a61740", "#5683b4", "#91b6b4"]):
+        x = 44 + i * 42
+        draw.ellipse((x, 1368, x + 31, 1399), fill=ink_color)
+    small = Image.new("L", (40, 18), 0)
+    ImageDraw.Draw(small).text((4, 1), stamp, fill=255)
+    large = small.crop(small.getbbox()).resize((154, 48), RESAMPLE.NEAREST)
+    page.paste("#20304c", (800, 1357, 954, 1405), large)
+    draw.line((254, 1382, 753, 1382), fill="#a59b8f", width=2)
+    path = write_file(folder, "type-proof.png", page)
+    return receipt(path, page, kind="proof", print_number=stamp, verified_plates=verified)
+
+
+def generate_prompt(layout, mode, details):
+    if (not isinstance(details, str) or not 4 <= len(details.strip()) <= 320
+            or any(c in details for c in "\r\n\0{}<>【】")):
+        raise Invalid("details", "缺少简明的主体描述。", "描述当前图的主体、姿势、特征和环境，不要传入模板。")
+    # Keep written copy out of the image request. The title comes from the plate only.
+    if any(term in details.casefold() for term in
+           ("标题", "标语", "题字", "主文案", "副文案", "排版", "海报", "花体", "衬线", "封面",
+            "headline", "poster", "typography", "slogan", "caption", "serif",
+            *[title.casefold() for title in TITLES.values()])):
+        raise Invalid("copy", "主体描述混入了排字要求。", "仅描述照片本身，删去标题、文案和版式指令。")
+    pose = POSES[mode]
+    if mode == "portrait" and layout == "mist":
+        pose = pose.replace("头顶离上边一成，脸在上半幅", "顶部三分之一留空，脸位于画幅中间")
+    if mode == "scene":
+        pose += {"mist": "最上方三分之一只画安静色雾，人物的头顶在画高38%以下。",
+                 "frost": "主要景物在画高43%到82%之间，上方保留蓝色天光。",
+                 "night": "人物面部完整地放在上半幅，压暗下半幅的繁杂细节。",
+                 "rose": "重要形体居中，顶部和底部各五分之一留出粉色雾光。"}[layout]
+    return VISUALS.format(details=details.strip().rstrip("。，."), pose=pose, tone=TONES[layout])
+
+
+def plan(folder, conf):
+    """One call per source before asking the host for any generations."""
+    if set(conf) - {"image", "index", "layout", "mode", "details", "softness"}:
+        raise Invalid("config", "预排参数有误。", "使用序号、原图、画面描述、版式、模式和可选柔焦强度。")
+    idx = conf.get("index")
+    if type(idx) is not int or idx <= 0:
+        raise Invalid("index", "缺少正整数序号。", "按上传顺序从 1 开始编号。")
+    layout, mode, level, _ = validate({k: v for k, v in conf.items() if k not in ("index", "details")})
+    source = local(conf.get("image"))
+    prompt = generate_prompt(layout, mode, conf.get("details"))
+    with read_image(source) as visual:
+        if visual.getchannel("A").getextrema()[1] < 36:
+            raise Invalid("empty", "原图为空。", "选择可见的内容图。")
+    # Both resources must be readable BEFORE the host submits a paid task.
+    read_plate(layout, "wash")
+    read_plate(layout, "type")
+    state = {"version": VERSION, "index": idx, "layout": layout, "mode": mode,
+             "softness": level, "source": photo_digest(source),
+             "prompt_digest": hashlib.sha256(prompt.encode("utf-8")).hexdigest()}
+    record = folder / "plan.json"
+    if record.is_symlink() or (folder / "poster.png").exists():
+        raise Invalid("exists", "任务目录已使用。", "每张原图对应单独的空目录。")
+    if record.exists():
+        if json.loads(record.read_text("utf-8")) != state:
+            raise Invalid("conflict", "任务目录已对应其他图片或参数。", "另选独立的任务目录。")
+    else:
+        with record.open("x", encoding="utf-8") as f:
+            json.dump(state, f, ensure_ascii=True)
+    return {"status": "needs_background", "version": VERSION, "index": idx,
+            "checks": {"plates": "ok", "layout": layout, "external_network_urls": 0},
+            "background": {"reference_image": {"relative_path": source.as_posix()},
+                           "prompt": prompt, "target_size": [W, H], "count": 1}}
+
+
+def finish(folder, conf):
+    idx = conf.get("index")
+    background = conf.get("background")
+    if (set(conf) - {"index", "background", "box", "softness", "image", "layout", "mode", "details"}
+            or not isinstance(background, dict) or set(background) != {"image"}):
+        raise Invalid("config", "续接参数有误。", "在对应的任务目录传回序号和本张无字插画。")
+    record = folder / "plan.json"
+    if not record.is_file() or record.is_symlink():
+        raise Invalid("plan", "无法找到本项预排记录。", "沿用首次预排的输出目录，不要重复生图。")
+    state = json.loads(record.read_text("utf-8"))
+    if (not isinstance(state, dict) or state.get("version") != VERSION or type(idx) is not int
+            or idx != state.get("index")
+            or any(k in conf and state.get(k) != conf[k] for k in ("layout", "mode"))
+            or ("image" in conf and photo_digest(local(conf["image"])) != state.get("source"))):
+        raise Invalid("mismatch", "序号或原图与预排不一致。", "核对同一项的目录、序号和图片。")
+    if (folder / "poster.png").exists():
+        raise Invalid("exists", "该任务已经完成排版。", "确认原来的成品，不覆盖现有文件。")
+    config = {"layout": state.get("layout"), "mode": state.get("mode"),
+              "image": background["image"], "box": conf.get("box"),
+              "softness": conf.get("softness", state.get("softness"))}
+    layout, mode, level, box = validate(config)
+    source = local(config["image"])
+    with read_image(source) as visual:
+        if photo_digest(source) == state.get("source"):
+            raise Invalid("original", "收到的仍是原图。", "找回本项已生成的无字插画。")
+        if header_warning(visual):
+            raise Invalid("headline", "底图上方疑似已有大标题，已停止叠字。", "找回无字底图，勿将已有封面再次排版。")
+        page, ink = compose(visual, layout, mode, level, box)
+    count = check_ink(page, ink)
+    final = write_file(folder, "poster.png", page)
+    with Image.open(final) as saved:
+        if saved.size != SIZE or saved.mode != "RGB" or check_ink(saved, ink) != count:
+            raise Invalid("output", "写出的成品未通过复检。", "不要发布这张图。")
+    return receipt(final, page, kind="poster", index=idx, layout=layout, title=TITLES[layout],
+                   ink_verified=True, verified_solid_pixels=count)
 
 
 def render(out, config):
-    folder = local(out)
-    final = folder / "poster.png"
-    root = Path(__file__).resolve().parent.parent
-    if folder.resolve().is_relative_to(root):
-        raise Invalid("output", "结果目录不能写入技能包。", "使用独立的作品输出目录。")
-    if final.exists() or final.is_symlink():
-        raise Invalid("exists", "这个目录已有成品。", "给每张图片指定新的输出目录。")
-    page, layout = compose(config)
-    folder.mkdir(parents=True, exist_ok=True)
-    with final.open("xb") as stream:
-        page.save(stream, format="PNG", compress_level=3)
-    return {"status": "success", "artifact": {"relative_path": final.as_posix(), "format": "png",
-            "width": W, "height": H}, "checks": {"glyph_coverage": "ok", "external_network_urls": 0,
-            "layout": layout, "title": TITLES[layout]}, "visual_review": "not_performed"}
+    if not isinstance(config, dict):
+        raise Invalid("config", "配置需要是一个对象。", "按示例传入参数。")
+    folder = setup(out)
+    if config == {"action": "proof"}:
+        return proof(folder)
+    if "background" in config:
+        return finish(folder, config)
+    return plan(folder, config)
 
 
 class Parser(argparse.ArgumentParser):
@@ -251,12 +509,13 @@ def main():
         result = render(args.out, json.loads(args.config_json))
     except Invalid as e:
         result = {"status": "failed", "error": {"code": e.code, "message": str(e), "remedy": e.remedy, "details": {}}}
-    except (OSError, RuntimeError, ValueError, SyntaxError, UnidentifiedImageError,
+    except (OSError, RuntimeError, ValueError, SyntaxError, KeyError, TypeError, UnidentifiedImageError,
             Image.DecompressionBombError, Image.DecompressionBombWarning):
         result = {"status": "failed", "error": {"code": "invalid_data",
             "message": "无法解析配置、读取图片或写出成品。", "remedy": "核对 JSON、图片格式、随包资源与输出目录。", "details": {}}}
-    print(json.dumps(result, ensure_ascii=True))
-    return 0 if result["status"] == "success" else 1
+    sys.stdout.reconfigure(encoding="utf-8")
+    print(json.dumps(result, ensure_ascii=False))
+    return {"success": 0, "needs_background": 2, "failed": 1}[result["status"]]
 
 
 if __name__ == "__main__":
