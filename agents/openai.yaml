@@ -1,4 +1,4 @@
 interface:
-  display_name: "柔焦颗粒海报 3.0 · 固定字版"
-  short_description: "先验字版，Seedream 5.5 只生成无字插画，最后叠印花体与星芒"
-  default_prompt: "使用 $seedream-soft-grain 先运行随包程序检查字版并逐图预排，再让端内 Seedream 5.5 批量生成无字插画。对每张底图续接排字，验字通过后按原序交付。禁止让模型写标题。"
+  display_name: "柔焦颗粒海报 4.0 · Seedream 直出"
+  short_description: "用端内 Seedream 5.5 一次画完柔焦插画和一行手写标题，支持多图批量生成"
+  default_prompt: "用 $seedream-soft-grain 逐张看我上传的照片。每张各写一条完整提示词，按画面留白放一行小巧的手写标题。用端内 Seedream 5.5 图生图批量直出，每张原图只生成一张，按原顺序交付。"
